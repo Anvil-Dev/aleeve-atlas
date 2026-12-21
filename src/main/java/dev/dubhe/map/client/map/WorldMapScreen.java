@@ -27,7 +27,6 @@ import dev.dubhe.map.client.waypoint.WaypointEditScreen;
 import dev.dubhe.map.client.waypoint.WaypointListScreen;
 import dev.dubhe.map.client.waypoint.WaypointRenderer;
 import dev.dubhe.map.config.AtlasClientConfigs;
-import dev.dubhe.map.config.ConfigBounds;
 import dev.dubhe.map.config.WaypointSendPolicy;
 import dev.dubhe.map.map.ChunkMapData;
 import dev.dubhe.map.map.MapDimensionCache;
@@ -98,19 +97,8 @@ public final class WorldMapScreen extends Screen {
     private double centerX;
     private double centerZ;
     private float pixelsPerChunk = 4.0F;
-    private float targetPixelsPerChunk = 4.0F;
-    private float previousPixelsPerChunk = 4.0F;
-    private double previousCenterX;
-    private double previousCenterZ;
-    private float renderedPixelsPerChunk = 4.0F;
-    private double renderedCenterX;
-    private double renderedCenterZ;
-    private boolean renderingFrame;
-    private boolean zoomAnchored;
-    private double zoomAnchorWorldX;
-    private double zoomAnchorWorldZ;
-    private double zoomAnchorScreenX;
-    private double zoomAnchorScreenY;
+    private final WorldMapZoom zoom = new WorldMapZoom(4.0F, MIN_PIXELS_PER_CHUNK, MAX_PIXELS_PER_CHUNK);
+    private boolean wasZoomAnimating;
     private int openAnimationTicks;
     private float animationScale = 1.0F;
     private boolean dragging;
@@ -141,10 +129,6 @@ public final class WorldMapScreen extends Screen {
         this.cache = cache;
         this.centerX = centerX;
         this.centerZ = centerZ;
-        this.previousCenterX = centerX;
-        this.previousCenterZ = centerZ;
-        this.renderedCenterX = centerX;
-        this.renderedCenterZ = centerZ;
         Minecraft minecraft = Minecraft.getInstance();
         this.playerListKeyHeld = minecraft != null && minecraft.options.keyPlayerList.isDown();
     }
@@ -261,11 +245,11 @@ public final class WorldMapScreen extends Screen {
             return;
         }
         this.centerX = snapshot.centerX(); this.centerZ = snapshot.centerZ();
-        this.previousCenterX = this.centerX; this.previousCenterZ = this.centerZ;
-        this.zoomAnchored = false;
         float fit = Math.max(MIN_PIXELS_PER_CHUNK, Math.min(MAX_PIXELS_PER_CHUNK,
                 (float) Math.min(this.width - 40, this.height - 100) / snapshot.size()));
-        this.pixelsPerChunk = fit; this.previousPixelsPerChunk = fit; this.targetPixelsPerChunk = fit;
+        this.zoom.snapTo(fit, System.nanoTime());
+        this.pixelsPerChunk = this.zoom.current();
+        this.wasZoomAnimating = false;
         this.importedHighlight = snapshot;
         this.importedHighlightUntil = System.currentTimeMillis() + 30_000;
         this.refreshCanvas();
@@ -371,8 +355,25 @@ public final class WorldMapScreen extends Screen {
         minecraft.player.sendOverlayMessage(message);
     }
 
+    private void advanceZoom(long now) {
+        WorldMapZoom.Camera camera = this.zoom.advance(this.centerX, this.centerZ,
+                this.width, this.height, AtlasClientConfigs.CONFIG.worldMap.smoothZoom, now);
+        this.centerX = camera.centerX();
+        this.centerZ = camera.centerZ();
+        this.pixelsPerChunk = camera.pixelsPerChunk();
+    }
+
     @Override
     public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
+        boolean wasAnimating = this.wasZoomAnimating;
+        this.advanceZoom(System.nanoTime());
+        boolean animating = this.zoom.isAnimating();
+        this.wasZoomAnimating = animating;
+        if (animating || wasAnimating) {
+            this.refreshCanvas();
+        } else {
+            this.canvas.pollOverview();
+        }
         int viewWidth = width;
         int viewHeight = height;
         float animationProgress = Mth.clamp((this.openAnimationTicks + partialTick)
@@ -382,33 +383,6 @@ public final class WorldMapScreen extends Screen {
         this.animationScale = animationScale;
         int logicalMouseX = (int) Math.round(this.logicalMouseX(mouseX));
         int logicalMouseY = (int) Math.round(this.logicalMouseY(mouseY));
-
-        float actualPixelsPerChunk = this.pixelsPerChunk;
-        double actualCenterX = this.centerX;
-        double actualCenterZ = this.centerZ;
-        float framePixelsPerChunk = this.pixelsPerChunk;
-        double frameCenterX = this.centerX;
-        double frameCenterZ = this.centerZ;
-        if (this.previousPixelsPerChunk != this.pixelsPerChunk) {
-            framePixelsPerChunk = Mth.lerp(partialTick,
-                    this.previousPixelsPerChunk, this.pixelsPerChunk);
-            if (this.zoomAnchored) {
-                frameCenterX = this.zoomAnchorWorldX
-                        - (this.zoomAnchorScreenX - viewWidth / 2.0) / framePixelsPerChunk;
-                frameCenterZ = this.zoomAnchorWorldZ
-                        - (this.zoomAnchorScreenY - viewHeight / 2.0) / framePixelsPerChunk;
-            } else {
-                frameCenterX = lerp(this.previousCenterX, actualCenterX, partialTick);
-                frameCenterZ = lerp(this.previousCenterZ, actualCenterZ, partialTick);
-            }
-        }
-        this.renderingFrame = true;
-        this.pixelsPerChunk = framePixelsPerChunk;
-        this.centerX = frameCenterX;
-        this.centerZ = frameCenterZ;
-        this.renderedPixelsPerChunk = framePixelsPerChunk;
-        this.renderedCenterX = frameCenterX;
-        this.renderedCenterZ = frameCenterZ;
 
         // 背景、按钮、文字和方向标保持屏幕尺寸，仅地图内容使用开场缩放。
         graphics.fill(0, 0, viewWidth, viewHeight, BACKGROUND_COLOR);
@@ -487,10 +461,6 @@ public final class WorldMapScreen extends Screen {
         }
         if (this.craftingHeld != null) graphics.centeredText(this.font, ClientCartography.text("selection_help"),
                 this.width / 2, this.height - 12, 0xFFFFFFFF);
-        this.pixelsPerChunk = actualPixelsPerChunk;
-        this.centerX = actualCenterX;
-        this.centerZ = actualCenterZ;
-        this.renderingFrame = false;
     }
 
     @Override
@@ -500,25 +470,6 @@ public final class WorldMapScreen extends Screen {
         this.structureButton.active = this.craftingHeld == null;
         this.structures.update();
         this.openAnimationTicks = Math.min(OPEN_ANIMATION_TICKS, this.openAnimationTicks + 1);
-        float previous = this.pixelsPerChunk;
-        this.previousPixelsPerChunk = previous;
-        this.previousCenterX = this.centerX;
-        this.previousCenterZ = this.centerZ;
-        this.pixelsPerChunk += (this.targetPixelsPerChunk - this.pixelsPerChunk)
-                * (AtlasClientConfigs.CONFIG.worldMap.smoothZoom ? 0.25F : 1.0F);
-        if (Math.abs(this.targetPixelsPerChunk - this.pixelsPerChunk) < 0.005F) {
-            this.pixelsPerChunk = this.targetPixelsPerChunk;
-        }
-        if (this.zoomAnchored) {
-            this.centerX = this.zoomAnchorWorldX
-                    - (this.zoomAnchorScreenX - width / 2.0) / this.pixelsPerChunk;
-            this.centerZ = this.zoomAnchorWorldZ
-                    - (this.zoomAnchorScreenY - height / 2.0) / this.pixelsPerChunk;
-            this.zoomAnchored = this.pixelsPerChunk != this.targetPixelsPerChunk;
-        }
-        if (previous != this.pixelsPerChunk) {
-            this.refreshCanvas();
-        }
         this.canvas.pollOverview();
         if (this.middleHeld && !this.wheelOpened
                 && ++this.middleHoldTicks >= MIDDLE_HOLD_TICKS) {
@@ -857,9 +808,7 @@ public final class WorldMapScreen extends Screen {
     private void focusStructure(StructureRecord record) {
         this.centerX = record.position().getX() + 0.5 - this.structures.width() / (2d * this.pixelsPerChunk);
         this.centerZ = record.position().getZ() + 0.5;
-        this.previousCenterX = this.centerX;
-        this.previousCenterZ = this.centerZ;
-        this.zoomAnchored = false;
+        this.zoom.clearAnchor();
         this.contextMenu = null;
         this.middleHeld = false;
         this.dragging = false;
@@ -938,12 +887,12 @@ public final class WorldMapScreen extends Screen {
 
     /// 屏幕坐标 → 世界坐标（X 轴）。
     private double screenToWorldX(double screenX) {
-        return this.viewCenterX() + (screenX - width / 2.0) / this.viewPixelsPerChunk();
+        return this.centerX + (screenX - width / 2.0) / this.pixelsPerChunk;
     }
 
     /// 屏幕坐标 → 世界坐标（Z 轴）。
     private double screenToWorldZ(double screenY) {
-        return this.viewCenterZ() + (screenY - height / 2.0) / this.viewPixelsPerChunk();
+        return this.centerZ + (screenY - height / 2.0) / this.pixelsPerChunk;
     }
 
     /// 背景由 {@link #render} 自行填充，避免父类每帧二次模糊（1.21.11 限制）。
@@ -1033,37 +982,12 @@ public final class WorldMapScreen extends Screen {
         graphics.text(minecraft.font, location, 6, height - 28, 0xFFDDDDDD);
     }
 
-    private static double lerp(double start, double end, float progress) {
-        return start + (end - start) * progress;
-    }
-
     private double mapAnimationX(double screenX) {
         return width / 2.0 + (screenX - width / 2.0) * this.animationScale;
     }
 
     private double mapAnimationY(double screenY) {
         return height / 2.0 + (screenY - height / 2.0) * this.animationScale;
-    }
-
-    private void alignCameraToRenderedFrame() {
-        this.centerX = this.renderedCenterX;
-        this.centerZ = this.renderedCenterZ;
-        this.pixelsPerChunk = this.renderedPixelsPerChunk;
-        this.previousCenterX = this.centerX;
-        this.previousCenterZ = this.centerZ;
-        this.previousPixelsPerChunk = this.pixelsPerChunk;
-    }
-
-    private double viewCenterX() {
-        return this.renderingFrame ? this.centerX : this.renderedCenterX;
-    }
-
-    private double viewCenterZ() {
-        return this.renderingFrame ? this.centerZ : this.renderedCenterZ;
-    }
-
-    private float viewPixelsPerChunk() {
-        return this.renderingFrame ? this.pixelsPerChunk : this.renderedPixelsPerChunk;
     }
 
     private double logicalMouseX(double mouseX) {
@@ -1106,7 +1030,6 @@ public final class WorldMapScreen extends Screen {
             this.dragging = false;
             return true;
         }
-        this.alignCameraToRenderedFrame();
         event = this.logicalMouseEvent(event);
         if (this.craftingHeld == null && event.button() == InputConstants.MOUSE_BUTTON_LEFT && event.y() > 30) {
             StructureRecord record = this.findStructureAt(event.x(), event.y());
@@ -1262,11 +1185,11 @@ public final class WorldMapScreen extends Screen {
         double nearestDistance = 12.0 * 12.0;
         for (Waypoint waypoint : ClientWaypoints.waypointsFor(minecraft.level.dimension())) {
             double x = width / 2.0
-                    + (waypoint.pos().getX() + 0.5 - this.viewCenterX())
-                            * this.viewPixelsPerChunk();
+                    + (waypoint.pos().getX() + 0.5 - this.centerX)
+                            * this.pixelsPerChunk;
             double y = height / 2.0
-                    + (waypoint.pos().getZ() + 0.5 - this.viewCenterZ())
-                            * this.viewPixelsPerChunk();
+                    + (waypoint.pos().getZ() + 0.5 - this.centerZ)
+                            * this.pixelsPerChunk;
             double distance = (x - screenX) * (x - screenX) + (y - screenY) * (y - screenY);
             if (distance <= nearestDistance) {
                 nearest = waypoint;
@@ -1357,7 +1280,6 @@ public final class WorldMapScreen extends Screen {
         }
         if (this.craftingHeld != null) { this.dragging = false; return true; }
         if (event.button() == InputConstants.MOUSE_BUTTON_MIDDLE && this.middleHeld) {
-            this.alignCameraToRenderedFrame();
             this.middleHeld = false;
             if (!this.wheelOpened && this.middleHoldTicks < MIDDLE_HOLD_TICKS) {
                 MapPingInput input = MinimapPingAPI.mapInput();
@@ -1393,9 +1315,8 @@ public final class WorldMapScreen extends Screen {
             return true;
         }
         if (this.dragging) {
-            this.alignCameraToRenderedFrame();
             event = this.logicalMouseEvent(event);
-            this.zoomAnchored = false;
+            this.zoom.clearAnchor();
             // 事件携带的是从按下点起的总位移，因此用相邻事件差得到帧增量。
             this.centerX -= (event.x() - this.lastMouseX) / this.pixelsPerChunk;
             this.centerZ -= (event.y() - this.lastMouseY) / this.pixelsPerChunk;
@@ -1412,37 +1333,21 @@ public final class WorldMapScreen extends Screen {
         if (this.structures.scroll(mouseX, mouseY, scrollY)) {
             return true;
         }
-        this.alignCameraToRenderedFrame();
         double mapMouseX = this.logicalMouseX(mouseX);
         double mapMouseY = this.logicalMouseY(mouseY);
         this.contextMenu = null;
         this.middleHeld = false;
         this.wheelOpened = false;
         if (scrollY != 0.0) {
-            double anchorX = this.screenToWorldX(mapMouseX);
-            double anchorZ = this.screenToWorldZ(mapMouseY);
-            this.targetPixelsPerChunk = ConfigBounds.clamp(
-                    (float) (this.targetPixelsPerChunk * (scrollY > 0 ? 1.25 : 0.8)),
-                    MIN_PIXELS_PER_CHUNK, MAX_PIXELS_PER_CHUNK);
-            this.zoomAnchorWorldX = anchorX;
-            this.zoomAnchorWorldZ = anchorZ;
-            this.zoomAnchorScreenX = mapMouseX;
-            this.zoomAnchorScreenY = mapMouseY;
-            this.zoomAnchored = true;
-            if (!AtlasClientConfigs.CONFIG.worldMap.smoothZoom) {
-                this.pixelsPerChunk = this.targetPixelsPerChunk;
-                this.zoomAnchored = false;
-            }
-            this.centerX = anchorX - (mapMouseX - width / 2.0) / this.pixelsPerChunk;
-            this.centerZ = anchorZ - (mapMouseY - height / 2.0) / this.pixelsPerChunk;
-            this.previousPixelsPerChunk = this.pixelsPerChunk;
-            this.previousCenterX = this.centerX;
-            this.previousCenterZ = this.centerZ;
-            if (!AtlasClientConfigs.CONFIG.worldMap.smoothZoom) {
-                this.renderedPixelsPerChunk = this.pixelsPerChunk;
-                this.renderedCenterX = this.centerX;
-                this.renderedCenterZ = this.centerZ;
-            }
+            long now = System.nanoTime();
+            boolean smooth = AtlasClientConfigs.CONFIG.worldMap.smoothZoom;
+            double factor = scrollY > 0 ? 1.25 : 0.8;
+            WorldMapZoom.Camera camera = this.zoom.scroll(this.centerX, this.centerZ,
+                    this.width, this.height, mapMouseX, mapMouseY, factor, smooth, now);
+            this.centerX = camera.centerX();
+            this.centerZ = camera.centerZ();
+            this.pixelsPerChunk = camera.pixelsPerChunk();
+            this.wasZoomAnimating = this.zoom.isAnimating();
             this.refreshCanvas();
             return true;
         }
@@ -1524,16 +1429,19 @@ public final class WorldMapScreen extends Screen {
 
     /// 按当前视野中心重绘画布。
     private void refreshCanvas() {
-        int centerChunkX = (int) Math.floor(this.centerX / ChunkMapData.SIZE);
-        int centerChunkZ = (int) Math.floor(this.centerZ / ChunkMapData.SIZE);
         ClientMapManager manager = AtlasClientMap.manager();
         if (manager != null) {
             this.cache = manager.displayCache();
             this.caveView = manager.displaySlice().cave();
         }
         this.canvas.setCaveView(this.caveView, AtlasClientConfigs.CONFIG.caves.depthShading);
-        this.canvas.setCenter(centerChunkX, centerChunkZ, this.cache,
+        boolean animating = this.zoom.isAnimating();
+        this.canvas.updateViewport(this.centerX, this.centerZ, this.cache,
                 AtlasClientConfigs.CONFIG.minimap.colorScheme,
-                width, height, Math.min(this.pixelsPerChunk, this.previousPixelsPerChunk));
+                this.width, this.height, this.pixelsPerChunk,
+                this.zoom.target(),
+                this.zoom.targetCenterX(this.centerX, this.width),
+                this.zoom.targetCenterZ(this.centerZ, this.height),
+                animating);
     }
 }
