@@ -17,6 +17,47 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class MapCanvasZoomTest {
     @Test
+    void terrainOverviewIncludesThinFeaturesAndIgnoresEmptyColumns() {
+        var chunk = new ChunkMapData(0, 0);
+        var stone = ChunkMapData.PixelState.of(Blocks.STONE.defaultBlockState());
+        var sand = ChunkMapData.PixelState.of(Blocks.SAND.defaultBlockState());
+        chunk.setPixel(0, 0, sand, 64);
+        chunk.setPixel(1, 1, stone, 64);
+        chunk.setPixel(2, 0, stone, 64);
+        chunk.setPixel(4, 0, sand, 64);
+        try (NativeImage overview = terrain(2, chunk)) {
+            int blend = MapCanvas.readPixel(overview, 0, 0);
+            int rock = MapCanvas.readPixel(overview, 1, 0);
+            int beach = MapCanvas.readPixel(overview, 2, 0);
+            assertTrue(((rock >> 16) & 255) < ((blend >> 16) & 255));
+            assertTrue(((blend >> 16) & 255) < ((beach >> 16) & 255));
+            assertEquals(0, MapCanvas.readPixel(overview, 3, 0));
+        }
+    }
+
+    @Test
+    void terrainAcrossMultipleChunksIsIndependentOfIterationOrder() {
+        var a = new ChunkMapData(0, 0);
+        var b = new ChunkMapData(1, 0);
+        for (int i = 0; i < 256; i++) {
+            a.setPixel(i & 15, i >> 4, ChunkMapData.PixelState.of(Blocks.STONE.defaultBlockState()), 64);
+            b.setPixel(i & 15, i >> 4, ChunkMapData.PixelState.of(Blocks.SAND.defaultBlockState()), 64);
+        }
+        try (NativeImage ab = terrain(32, a, b); NativeImage ba = terrain(32, b, a);
+                NativeImage single = terrain(16, a, b)) {
+            int color = MapCanvas.readPixel(ab, 0, 0);
+            assertEquals(color, MapCanvas.readPixel(ba, 0, 0));
+            assertNotEquals(color, MapCanvas.readPixel(single, 0, 0));
+            assertNotEquals(color, MapCanvas.readPixel(single, 1, 0));
+        }
+    }
+
+    private static NativeImage terrain(int stride, ChunkMapData... chunks) {
+        return MapCanvas.renderOverviewImage(0, 0, stride, MapColorScheme.TERRAIN, false,
+                List.of(chunks), List.of(), null, null);
+    }
+
+    @Test
     void coversViewportChecksExactCanvasBounds() {
         assertTrue(MapCanvas.coversViewport(0, 0, 1, 520.0, 520.0, 640, 360, 1.0F));
         assertFalse(MapCanvas.coversViewport(0, 0, 1, 100.0, 520.0, 640, 360, 1.0F));

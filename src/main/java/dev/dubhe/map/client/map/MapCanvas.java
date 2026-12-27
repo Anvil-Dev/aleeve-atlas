@@ -14,17 +14,20 @@ import dev.dubhe.map.map.ChunkColorizer;
 import dev.dubhe.map.map.ChunkMapData;
 import dev.dubhe.map.map.MapDimensionCache;
 import dev.dubhe.map.map.MapPalette;
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.texture.ExternalTextureProvider;
 import net.minecraft.client.renderer.texture.TextureResources;
-import net.minecraft.core.BlockPos;
 import net.minecraft.resources.Identifier;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.material.MapColor;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.BitSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -74,6 +77,7 @@ public final class MapCanvas {
     /// 是否已按某个原点完成过一次定位；未定位时不能做像素搬移。
     private boolean positioned;
     private final Map<Long, Long> drawnVersions = new HashMap<>();
+    private final ChunkColorizer colorizer = new ChunkColorizer();
     private MapColorScheme colorScheme = MapColorScheme.VANILLA;
     private ImportedMapStore importedStore;
     private long importedRevision = -1;
@@ -390,8 +394,10 @@ public final class MapCanvas {
                 view.x * 16, view.z * 16, view.x * 16 + worldSpan, view.z * 16 + worldSpan);
         this.overviewRead = CompletableFuture.supplyAsync(() -> {
             try {
-                List<ChunkMapData> chunks = snapshot.readBounds(view.x, view.z,
-                        view.x + CHUNKS_PER_SIDE * view.stride, view.z + CHUNKS_PER_SIDE * view.stride);
+                int border = view.scheme == MapColorScheme.TERRAIN ? 1 : 0;
+                int span = CHUNKS_PER_SIDE * view.stride;
+                List<ChunkMapData> chunks = snapshot.readBounds(view.x - border, view.z - border,
+                        view.x + span + border, view.z + span + border);
                 Map<Long, Long> versions = view.stride == 1 ? new HashMap<>() : null;
                 NativeImage staged = renderOverviewImage(view.x, view.z, view.stride, view.scheme,
                         view.grid, chunks, imported, level, versions);
@@ -491,54 +497,88 @@ public final class MapCanvas {
                     setPixel(staged, x, z, imported != 0 ? imported : line ? UNEXPLORED_GRID_COLOR : UNEXPLORED_BASE_COLOR);
                 }
             }
-            BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
-            if (stride == 1) {
-                for (ChunkMapData data : chunks) {
-                    int dx = data.chunkX() - originChunkX;
-                    int dz = data.chunkZ() - originChunkZ;
-                    if (dx < 0 || dx >= CHUNKS_PER_SIDE || dz < 0 || dz >= CHUNKS_PER_SIDE) {
-                        continue;
-                    }
-                    int baseX = dx * ChunkMapData.SIZE;
-                    int baseZ = dz * ChunkMapData.SIZE;
-                    int[] lighting = ChunkColorizer.lighting(data, scheme);
-                    for (int localZ = 0; localZ < ChunkMapData.SIZE; localZ++) {
-                        for (int localX = 0; localX < ChunkMapData.SIZE; localX++) {
-                            int shadow = lighting == null ? 0 : lighting[localZ * ChunkMapData.SIZE + localX];
-                            int color = ChunkColorizer.colorAt(data, localX, localZ, scheme, level, cursor, shadow);
-                            if (color == 0 && hasImported) {
-                                color = importedColor(importedMaps, originChunkX, originChunkZ,
-                                        baseX + localX, baseZ + localZ);
-                            }
-                            setPixel(staged, baseX + localX, baseZ + localZ, color);
+            ChunkColorizer renderer = new ChunkColorizer();
+            var index = new Long2ObjectOpenHashMap<ChunkMapData>();
+            if (scheme == MapColorScheme.TERRAIN) {
+                for (ChunkMapData chunk : chunks) index.put(ChunkPos.pack(chunk.chunkX(), chunk.chunkZ()), chunk);
+            }
+            ChunkColorizer.Neighbors neighbors = (x, z) -> index.get(ChunkPos.pack(x, z));
+            int cell = Math.min(ChunkMapData.SIZE, stride);
+            int step = scheme == MapColorScheme.TERRAIN ? Math.max(1, cell / 4) : cell;
+            // 一像素跨多个区块时所有已探索区块共同贡献颜色，结果与区域文件读取顺序无关。
+            Int2ObjectOpenHashMap<ColorAverage> sums = stride > ChunkMapData.SIZE && scheme == MapColorScheme.TERRAIN
+                    ? new Int2ObjectOpenHashMap<>() : null;
+            ColorAverage sample = new ColorAverage();
+            for (ChunkMapData data : chunks) {
+                int baseX = (data.chunkX() - originChunkX) * ChunkMapData.SIZE;
+                int baseZ = (data.chunkZ() - originChunkZ) * ChunkMapData.SIZE;
+                if (baseX < 0 || baseZ < 0 || baseX >= PIXELS * stride || baseZ >= PIXELS * stride) continue;
+                int[] colors = renderer.render(data, scheme, level, neighbors, step);
+                for (int z = 0; z < ChunkMapData.SIZE; z += cell) {
+                    for (int x = 0; x < ChunkMapData.SIZE; x += cell) {
+                        int u = (baseX + x) / stride;
+                        int v = (baseZ + z) / stride;
+                        if (sums != null) {
+                            sums.computeIfAbsent(v * PIXELS + u, key -> new ColorAverage()).add(colors, x, z, cell, step);
+                            continue;
                         }
-                    }
-                    if (drawnVersions != null) {
-                        long key = ((long) data.chunkX() << 32) | (data.chunkZ() & 0xFFFFFFFFL);
-                        drawnVersions.put(key, data.version());
+                        int color = cell == step ? colors[(z + step / 2) * ChunkMapData.SIZE + x + step / 2]
+                                : sample.average(colors, x, z, cell, step);
+                        if (stride == 1) {
+                            if (color == 0 && hasImported) {
+                                color = importedColor(importedMaps, originChunkX, originChunkZ, u, v);
+                            }
+                            setPixel(staged, u, v, color);
+                        } else if (color != 0) {
+                            setPixel(staged, u, v, color);
+                        }
                     }
                 }
-            } else {
-                int step = Math.min(16, stride);
-                for (ChunkMapData data : chunks) {
-                    int[] lighting = ChunkColorizer.lighting(data, scheme);
-                    for (int z = 0; z < 16; z += step) {
-                        for (int x = 0; x < 16; x += step) {
-                            int sampleX = x + step / 2, sampleZ = z + step / 2;
-                            int shadow = lighting == null ? 0 : lighting[sampleZ * 16 + sampleX];
-                            int color = ChunkColorizer.colorAt(data, sampleX, sampleZ, scheme, level, cursor, shadow);
-                            if (color != 0) {
-                                setPixel(staged, ((data.chunkX() - originChunkX) * 16 + x) / stride,
-                                        ((data.chunkZ() - originChunkZ) * 16 + z) / stride, color);
-                            }
-                        }
-                    }
+                if (stride == 1 && drawnVersions != null) {
+                    long key = ((long) data.chunkX() << 32) | (data.chunkZ() & 0xFFFFFFFFL);
+                    drawnVersions.put(key, data.version());
+                }
+            }
+            if (sums != null) {
+                for (var entry : sums.int2ObjectEntrySet()) {
+                    int p = entry.getIntKey();
+                    int color = entry.getValue().color();
+                    if (color != 0) setPixel(staged, p % PIXELS, p / PIXELS, color);
                 }
             }
             return staged;
         } catch (Throwable t) {
             staged.close();
             throw t;
+        }
+    }
+
+    /// 透明列不计入平均值，避免在洞穴边缘或探索边界混入黑色。
+    private static final class ColorAverage {
+        private int red, green, blue, count;
+
+        void add(int[] colors, int x, int z, int size, int step) {
+            for (int dz = step / 2; dz < size; dz += step) {
+                for (int dx = step / 2; dx < size; dx += step) {
+                    int color = colors[(z + dz) * ChunkMapData.SIZE + x + dx];
+                    if (color == 0) continue;
+                    this.red += (color >> 16) & 255;
+                    this.green += (color >> 8) & 255;
+                    this.blue += color & 255;
+                    this.count++;
+                }
+            }
+        }
+
+        int color() {
+            return this.count == 0 ? 0 : 0xFF000000 | (this.red / this.count) << 16
+                    | (this.green / this.count) << 8 | this.blue / this.count;
+        }
+
+        int average(int[] colors, int x, int z, int size, int step) {
+            this.red = this.green = this.blue = this.count = 0;
+            this.add(colors, x, z, size, step);
+            return this.color();
         }
     }
 
@@ -703,7 +743,8 @@ public final class MapCanvas {
         this.waitingForRegion = false;
         long revision = cache.revision();
         Level level = currentLevel();
-        boolean changed = false;
+        BitSet dirty = new BitSet(CHUNKS_PER_SIDE * CHUNKS_PER_SIDE);
+        int radius = this.colorScheme == MapColorScheme.TERRAIN ? 1 : 0;
         for (int dx = 0; dx < CHUNKS_PER_SIDE; dx++) {
             for (int dz = 0; dz < CHUNKS_PER_SIDE; dz++) {
                 int chunkX = this.originChunkX + dx;
@@ -721,12 +762,18 @@ public final class MapCanvas {
                 if (data != null && drawn != null && drawn == data.version()) {
                     continue;
                 }
-                this.redrawChunk(dx, dz, cache, level);
-                changed = true;
+                // 先收集再绘制，避免重画邻居时提前更新版本而漏掉下一圈阴影。
+                for (int z = Math.max(0, dz - radius); z <= Math.min(CHUNKS_PER_SIDE - 1, dz + radius); z++) {
+                    int row = z * CHUNKS_PER_SIDE;
+                    dirty.set(row + Math.max(0, dx - radius), row + Math.min(CHUNKS_PER_SIDE, dx + radius + 1));
+                }
             }
         }
+        for (int i = dirty.nextSetBit(0); i >= 0; i = dirty.nextSetBit(i + 1)) {
+            this.redrawChunk(i % CHUNKS_PER_SIDE, i / CHUNKS_PER_SIDE, cache, level);
+        }
         this.syncedCacheRevision = revision;
-        if (changed && this.initialized) {
+        if (!dirty.isEmpty() && this.initialized) {
             this.upload();
         }
     }
@@ -868,7 +915,7 @@ public final class MapCanvas {
         if (cache.prepare(chunkX, chunkZ)) data = cache.get(chunkX, chunkZ).orElse(null);
         else this.waitingForRegion = true;
         if (data != null) {
-            this.drawChunk(data, baseX, baseZ, level);
+            this.drawChunk(data, baseX, baseZ, level, cache);
             this.drawnVersions.put(key, data.version());
         } else {
             // 未探索且未被队友同步的区块绘制网格底纹。
@@ -912,15 +959,13 @@ public final class MapCanvas {
         }
     }
 
-    private void drawChunk(ChunkMapData data, int baseX, int baseZ, Level level) {
-        BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
-        int[] lighting = ChunkColorizer.lighting(data, this.colorScheme);
+    private void drawChunk(ChunkMapData data, int baseX, int baseZ, Level level, MapDimensionCache cache) {
+        int[] colors = this.colorizer.render(data, this.colorScheme, level,
+                (x, z) -> cache.peek(x, z).orElse(null), 1);
         boolean hasImported = !this.importedMaps.isEmpty();
         for (int localZ = 0; localZ < ChunkMapData.SIZE; localZ++) {
             for (int localX = 0; localX < ChunkMapData.SIZE; localX++) {
-                int shadow = lighting == null ? 0 : lighting[localZ * ChunkMapData.SIZE + localX];
-                int color = ChunkColorizer.colorAt(data, localX, localZ, this.colorScheme,
-                        level, cursor, shadow);
+                int color = colors[localZ * ChunkMapData.SIZE + localX];
                 if (color == 0 && hasImported) color = this.importedColor(baseX + localX, baseZ + localZ);
                 this.setPixel(baseX + localX, baseZ + localZ, color);
             }

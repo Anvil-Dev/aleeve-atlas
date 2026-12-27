@@ -87,6 +87,10 @@ public final class ChunkMapData {
         return this.palette.get(this.stateIndices[localZ * SIZE + localX]);
     }
 
+    int paletteIndexAt(int index) {
+        return this.stateIndices[index];
+    }
+
     /// 只有实际绘制 2D 原版配色时才生成，按色板项复用，避免每个像素都重新混色。
     int vanillaColorAt(int x, int z, MapColor.Brightness brightness) {
         int[] colors = this.vanillaColors;

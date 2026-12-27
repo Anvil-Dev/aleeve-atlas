@@ -29,8 +29,8 @@ public class AtlasClientConfig {
         @Comment("Smooth softens slopes. Sharp preserves block edges. Cinematic adds soft shadows, indirect light, translucent foliage and water reflections to Smooth on both 2.5D maps. Uses more CPU and memory.")
         public IsoMapStyle isoMapStyle = IsoMapStyle.CINEMATIC;
 
-        @Comment("Map color scheme used by 2D minimap and world map views (including caves). 2.5D uses vanilla texture colors.")
-        public MapColorScheme colorScheme = MapColorScheme.VANILLA;
+        @Comment("Terrain uses block textures, terrain shadows and water depth on both 2D maps. Switching schemes recolors explored areas. 2.5D has its own style.")
+        public MapColorScheme colorScheme = MapColorScheme.TERRAIN;
 
         @Comment("Player indicator style on the minimap and world map. Changes apply immediately.")
         public PlayerIndicatorType playerIndicator = PlayerIndicatorType.ANTIALIASED_DROPLET;
