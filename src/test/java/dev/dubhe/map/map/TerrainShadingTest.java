@@ -6,11 +6,14 @@ import net.minecraft.server.Bootstrap;
 import net.minecraft.util.ARGB;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 import net.minecraft.world.level.material.MapColor;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -21,6 +24,35 @@ class TerrainShadingTest {
     static void bootstrapMinecraft() {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
+    }
+
+    @Test
+    void legacyGrassHasAFlatPreviewUntilResampledWithoutChangingTheSavedColumns() {
+        var original = flat(0, 0, Blocks.GRASS_BLOCK);
+        original.setPixel(4, 4, ChunkMapData.PixelState.of(Blocks.SHORT_GRASS.defaultBlockState()), 65);
+        var tall = Blocks.TALL_GRASS.defaultBlockState()
+                .setValue(BlockStateProperties.DOUBLE_BLOCK_HALF, DoubleBlockHalf.UPPER);
+        original.setPixel(5, 4, ChunkMapData.PixelState.of(tall), 66);
+        var loaded = ChunkMapData.load(original.save());
+        assertTrue(loaded.needsGrassResample());
+        assertEquals(64, loaded.renderView().heightAt(5, 4));
+        assertEquals(66, loaded.heightAt(5, 4));
+        assertEquals(original.save(), loaded.save());
+        int[] preview = this.render(loaded, null);
+        for (int color : preview) assertEquals(preview[0], color);
+        var synced = ChunkPixelCodec.decompressChunk(0, 0, ChunkPixelCodec.compressChunk(loaded), 0);
+        assertTrue(synced.needsGrassResample());
+        assertEquals(original.save(), synced.save());
+    }
+
+    @Test
+    void normalVegetationAndUnusedPaletteEntriesDoNotForceRepeatedResampling() {
+        var chunk = flat(0, 0, Blocks.GRASS_BLOCK);
+        chunk.setPixel(3, 4, ChunkMapData.PixelState.of(Blocks.SHORT_GRASS.defaultBlockState()), 65);
+        chunk.setPixel(3, 4, ChunkMapData.PixelState.of(Blocks.WHEAT.defaultBlockState()), 65);
+        chunk.setPixel(6, 8, ChunkMapData.PixelState.of(Blocks.SEAGRASS.defaultBlockState()), 62);
+        chunk.setPixel(7, 7, ChunkMapData.PixelState.of(Blocks.DANDELION.defaultBlockState()), 65);
+        assertFalse(ChunkMapData.load(chunk.save()).needsGrassResample());
     }
 
     @Test

@@ -60,7 +60,7 @@ public final class MapTexture {
     private int originPixelZ;
     private boolean initialized;
     private boolean centered;
-    private MapColorScheme colorScheme = MapColorScheme.VANILLA;
+    private MapColorScheme colorScheme = MapColorScheme.TERRAIN;
     private boolean caveMode;
     private ImportedMapStore importedStore;
     private long importedRevision = -1;

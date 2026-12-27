@@ -58,14 +58,30 @@ class MapCanvasZoomTest {
     }
 
     @Test
+    void rectangularOverviewPreservesOneBlockAndClipsOnlyOutsideItsOwnBounds() {
+        var layout = MapCanvas.Layout.forViewport(768, 408, 0.67108864F, 5);
+        assertTrue(layout.width() > MapCanvas.PIXELS);
+        assertTrue(layout.height() < MapCanvas.PIXELS);
+        var last = new ChunkMapData(layout.width() / 16 - 4, layout.height() / 16 - 3);
+        last.setPixel(15, 15, ChunkMapData.PixelState.of(Blocks.STONE.defaultBlockState()), 70);
+        try (NativeImage image = MapCanvas.renderOverviewImage(-3, -2, layout,
+                MapColorScheme.TERRAIN, false, List.of(last), List.of(), null, null)) {
+            assertEquals(layout.width(), image.getWidth());
+            assertEquals(layout.height(), image.getHeight());
+            assertNotEquals(0, image.getPixel(layout.width() - 1, layout.height() - 1));
+            assertEquals(0, image.getPixel(layout.width() - 2, layout.height() - 1));
+        }
+    }
+
+    @Test
     void coversViewportChecksExactCanvasBounds() {
-        assertTrue(MapCanvas.coversViewport(0, 0, 1, 520.0, 520.0, 640, 360, 1.0F));
-        assertFalse(MapCanvas.coversViewport(0, 0, 1, 100.0, 520.0, 640, 360, 1.0F));
-        assertFalse(MapCanvas.coversViewport(0, 0, 1, 520.0, 520.0, 1280, 720, 1.0F));
-        assertTrue(MapCanvas.coversViewport(-64, -64, 4, 1024.0, 1024.0, 1280, 720, 0.5F));
-        assertFalse(MapCanvas.coversViewport(0, 0, 0, 0.0, 0.0, 640, 360, 1.0F));
-        assertFalse(MapCanvas.coversViewport(0, 0, 1, 520.0, 520.0, 640, 360, 0.0F));
-        assertFalse(MapCanvas.coversViewport(0, 0, 1, 520.0, 520.0, 0, 360, 1.0F));
+        assertTrue(MapCanvas.Layout.NEAR.covers(0, 0, 520.0, 520.0, 640, 360, 1.0F));
+        assertFalse(MapCanvas.Layout.NEAR.covers(0, 0, 100.0, 520.0, 640, 360, 1.0F));
+        assertFalse(MapCanvas.Layout.NEAR.covers(0, 0, 520.0, 520.0, 1280, 720, 1.0F));
+        assertTrue(new MapCanvas.Layout(1040, 1040, 4).covers(-64, -64, 1024.0, 1024.0, 1280, 720, 0.5F));
+        assertFalse(new MapCanvas.Layout(1040, 1040, 0).covers(0, 0, 0.0, 0.0, 640, 360, 1.0F));
+        assertFalse(MapCanvas.Layout.NEAR.covers(0, 0, 520.0, 520.0, 640, 360, 0.0F));
+        assertFalse(MapCanvas.Layout.NEAR.covers(0, 0, 520.0, 520.0, 0, 360, 1.0F));
     }
 
     @Test

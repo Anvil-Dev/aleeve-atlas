@@ -44,6 +44,7 @@ public final class ChunkColorizer {
 
     /// 每个绘制任务独占一个实例。返回值复用到下一次调用，远景只计算实际会读取的样点。
     public int[] render(ChunkMapData data, MapColorScheme scheme, Level level, Neighbors neighbors, int step) {
+        data = data.renderView();
         if (scheme == MapColorScheme.TERRAIN) {
             if (this.terrain == null) this.terrain = new TerrainShading();
             this.terrain.prepare(data, level, neighbors);
@@ -63,12 +64,13 @@ public final class ChunkColorizer {
     /// 计算区块阴影；原版配色无需阴影数组。
     public static int[] lighting(ChunkMapData data, MapColorScheme scheme) {
         return scheme == MapColorScheme.BIOME_SHADE
-                ? BiomeShadePalette.computeLighting(data.heights()) : null;
+                ? BiomeShadePalette.computeLighting(data.renderView().heights()) : null;
     }
 
     /// 解析一个像素；阴影值仅在群系配色方案下使用。
     public static int colorAt(ChunkMapData data, int localX, int localZ,
             MapColorScheme scheme, Level level, BlockPos.MutableBlockPos cursor, int shadow) {
+        data = data.renderView();
         if (scheme == MapColorScheme.TERRAIN) {
             TerrainShading terrain = new TerrainShading();
             terrain.prepare(data, level, (x, z) -> null);

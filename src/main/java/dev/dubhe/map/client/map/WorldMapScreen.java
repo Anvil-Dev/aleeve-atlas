@@ -657,8 +657,8 @@ public final class WorldMapScreen extends Screen {
                     this.centerX, this.centerZ, this.pixelsPerChunk, viewWidth, viewHeight,
                     this.viewedDimension.identifier().toString());
             if (this.canvas.ready()) {
-                this.canvas.drawLayers((texture, x, z, stride, alpha) ->
-                        this.drawFlatLayer(graphics, viewWidth, viewHeight, texture, x, z, stride, alpha));
+                this.canvas.drawLayers((texture, x, z, layout, alpha) ->
+                        this.drawFlatLayer(graphics, viewWidth, viewHeight, texture, x, z, layout, alpha));
             }
         }
 
@@ -1154,7 +1154,8 @@ public final class WorldMapScreen extends Screen {
     }
 
     private void drawFlatLayer(GuiGraphicsExtractor graphics, int viewWidth, int viewHeight, Identifier texture,
-            int originX, int originZ, int stride, int alpha) {
+            int originX, int originZ, MapCanvas.Layout layout, int alpha) {
+        int stride = layout.stride();
         int canvasOriginPixelX = originX * ChunkMapData.SIZE;
         int canvasOriginPixelZ = originZ * ChunkMapData.SIZE;
         // 视口左上角对应的世界坐标：屏幕像素 / 每区块像素 = 世界方块偏移。
@@ -1164,8 +1165,8 @@ public final class WorldMapScreen extends Screen {
         // 画布在世界坐标中的覆盖范围，与视口求交，避免采样越界导致画面拉伸。
         double canvasLeft = canvasOriginPixelX;
         double canvasTop = canvasOriginPixelZ;
-        double canvasRight = canvasOriginPixelX + MapCanvas.PIXELS * stride;
-        double canvasBottom = canvasOriginPixelZ + MapCanvas.PIXELS * stride;
+        double canvasRight = canvasOriginPixelX + layout.width() * stride;
+        double canvasBottom = canvasOriginPixelZ + layout.height() * stride;
         double visibleLeft = Math.max(topLeftWorldX, canvasLeft);
         double visibleTop = Math.max(topLeftWorldZ, canvasTop);
         double visibleRight = Math.min(topLeftWorldX + (double) viewWidth / this.pixelsPerChunk,
@@ -1188,7 +1189,7 @@ public final class WorldMapScreen extends Screen {
             graphics.pose().scale(this.pixelsPerChunk * stride, this.pixelsPerChunk * stride);
             graphics.blit(GuiPipeline.TEXTURED, texture, 0, 0,
                     u, v, pixelWidth, pixelHeight, pixelWidth, pixelHeight,
-                    MapCanvas.PIXELS, MapCanvas.PIXELS, (alpha << 24) | 0xFFFFFF);
+                    layout.width(), layout.height(), (alpha << 24) | 0xFFFFFF);
             graphics.pose().popMatrix();
         }
     }

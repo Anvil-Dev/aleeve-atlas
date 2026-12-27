@@ -364,7 +364,7 @@
   "anvillib.configuration.enum.dev.dubhe.map.config.radar_dot_shape.diamond": "菱形",
   "aleeve_atlas.configuration.map": "地图设置",
   "aleeve_atlas.configuration.map.button": "地图设置",
-  "aleeve_atlas.configuration.map.color_scheme": "2D 地图着色方案",
+  "aleeve_atlas.configuration.map.color_scheme": "2D 地图风格",
   "aleeve_atlas.configuration.map.color_scheme.tooltip": "自然地形按方块材质、地形阴影和水深绘制 2D 小地图与世界地图。切换后会重新着色已探索区域。2.5D 地图使用独立风格。",
   "aleeve_atlas.configuration.map.enable25_d": "启用 2.5D 渲染",
   "aleeve_atlas.configuration.map.iso_map_style": "2.5D 地图风格",

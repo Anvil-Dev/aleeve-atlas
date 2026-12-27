@@ -55,6 +55,7 @@ final class TerrainShading {
                 ChunkMapData chunk = dx == 0 && dz == 0 ? data
                         : neighbors.get(data.chunkX() + dx, data.chunkZ() + dz);
                 if (chunk == null || !chunk.slice().sameLayer(data.slice())) continue;
+                chunk = chunk.renderView();
                 int left = dx * SIZE + RADIUS;
                 int top = dz * SIZE + RADIUS;
                 int start = Math.max(0, -left);
