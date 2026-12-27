@@ -17,6 +17,33 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class MapCanvasZoomTest {
     @Test
+    void lightFollowsTerrainAcrossZoomLevelsWithoutTintingTheStoredColor() {
+        var chunk = new ChunkMapData(0, 0);
+        var stone = ChunkMapData.PixelState.of(Blocks.STONE.defaultBlockState());
+        chunk.setPixel(0, 0, stone, 64);
+        chunk.setPixel(1, 0, stone, 64);
+        chunk.setPixel(2, 0, ChunkMapData.PixelState.of(Blocks.GLOWSTONE.defaultBlockState()), 64);
+        var saved = chunk.save();
+        byte[] light = new byte[256];
+        light[0] = 14;
+        light[16] = 13; // 空列不参与光照平均。
+        saved.putByteArray("light", light);
+        var lit = ChunkMapData.load(saved);
+        try (NativeImage near = terrain(1, lit); NativeImage far = terrain(2, lit)) {
+            int torch = near.getPixel(0, 0);
+            int unlit = near.getPixel(1, 0);
+            assertEquals(unlit & 0xFFFFFF, torch & 0xFFFFFF);
+            assertEquals(255, unlit >>> 24);
+            assertEquals(255 - 8 * 14, torch >>> 24);
+            assertEquals(255 - 8 * 15, near.getPixel(2, 0) >>> 24);
+            assertEquals(0, near.getPixel(0, 1));
+            assertEquals(255 - 8 * 7, far.getPixel(0, 0) >>> 24);
+            assertEquals(255 - 8 * 15, far.getPixel(1, 0) >>> 24);
+            assertEquals(0, far.getPixel(2, 0));
+        }
+    }
+
+    @Test
     void terrainOverviewIncludesThinFeaturesAndIgnoresEmptyColumns() {
         var chunk = new ChunkMapData(0, 0);
         var stone = ChunkMapData.PixelState.of(Blocks.STONE.defaultBlockState());

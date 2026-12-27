@@ -537,7 +537,7 @@ public final class MapCanvas {
 
     /// 透明列不计入平均值，避免在洞穴边缘或探索边界混入黑色。
     private static final class ColorAverage {
-        private int red, green, blue, count;
+        private int red, green, blue, lightAlpha, count;
 
         void add(int[] colors, int x, int z, int size, int step) {
             for (int dz = step / 2; dz < size; dz += step) {
@@ -547,18 +547,20 @@ public final class MapCanvas {
                     this.red += (color >> 16) & 255;
                     this.green += (color >> 8) & 255;
                     this.blue += color & 255;
+                    this.lightAlpha += color >>> 24;
                     this.count++;
                 }
             }
         }
 
         int color() {
-            return this.count == 0 ? 0 : 0xFF000000 | (this.red / this.count) << 16
+            return this.count == 0 ? 0 : ((this.lightAlpha + this.count / 2) / this.count) << 24
+                    | (this.red / this.count) << 16
                     | (this.green / this.count) << 8 | this.blue / this.count;
         }
 
         int average(int[] colors, int x, int z, int size, int step) {
-            this.red = this.green = this.blue = this.count = 0;
+            this.red = this.green = this.blue = this.lightAlpha = this.count = 0;
             this.add(colors, x, z, size, step);
             return this.color();
         }

@@ -42,7 +42,9 @@ public final class ChunkColorizer {
     private final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
     private TerrainShading terrain;
 
-    /// 每个绘制任务独占一个实例。返回值复用到下一次调用，远景只计算实际会读取的样点。
+    /// 每个绘制任务独占一个实例。返回的纹理像素复用到下一次调用，远景只计算实际会读取的样点。
+    /// 地形本身不透明，用 A = 255 - 8 × 方块光保存亮度，缩小时可与 RGB 一同取平均。
+    /// 透明列、网格和洞穴背景的 A 不超过 128，保留普通透明度。解码见 flatTerrain。
     public int[] render(ChunkMapData data, MapColorScheme scheme, Level level, Neighbors neighbors, int step) {
         data = data.renderView();
         if (scheme == MapColorScheme.TERRAIN) {
@@ -53,9 +55,11 @@ public final class ChunkColorizer {
         for (int z = step / 2; z < ChunkMapData.SIZE; z += step) {
             for (int x = step / 2; x < ChunkMapData.SIZE; x += step) {
                 int i = z * ChunkMapData.SIZE + x;
-                this.colors[i] = scheme == MapColorScheme.TERRAIN
-                        ? illuminate(data, x, z, this.terrain.colorAt(data, x, z))
-                        : colorAt(data, x, z, scheme, level, this.cursor, shadows == null ? 0 : shadows[i]);
+                int color = scheme == MapColorScheme.TERRAIN
+                        ? this.terrain.colorAt(data, x, z)
+                        : surfaceColor(data, x, z, scheme, level, this.cursor, shadows == null ? 0 : shadows[i]);
+                int light = Math.max(data.blockLightAt(x, z), data.stateAt(x, z).state().getLightEmission());
+                this.colors[i] = color == MapPalette.TRANSPARENT ? color : ARGB.color(255 - 8 * light, color);
             }
         }
         return this.colors;
@@ -74,22 +78,9 @@ public final class ChunkColorizer {
         if (scheme == MapColorScheme.TERRAIN) {
             TerrainShading terrain = new TerrainShading();
             terrain.prepare(data, level, (x, z) -> null);
-            return illuminate(data, localX, localZ, terrain.colorAt(data, localX, localZ));
+            return terrain.colorAt(data, localX, localZ);
         }
-        return illuminate(data, localX, localZ, surfaceColor(data, localX, localZ, scheme, level, cursor, shadow));
-    }
-
-    private static int illuminate(ChunkMapData data, int localX, int localZ, int color) {
-        int light = data.blockLightAt(localX, localZ);
-        if (light == 0 || color == MapPalette.TRANSPARENT) return color;
-        // 2D 纹理没有动态天光。用柔和的暖色滤色保留亮面细节，洞穴中稍强。
-        float t = light / 15.0F;
-        float glow = t * t * (data.slice().cave() ? 0.58F : 0.40F);
-        int r = (color >> 16) & 255;
-        int g = (color >> 8) & 255;
-        int b = color & 255;
-        return (color & 0xFF000000) | (Math.round(r + (255 - r) * glow) << 16)
-                | (Math.round(g + (255 - g) * glow * 0.75F) << 8) | Math.round(b + (255 - b) * glow * 0.41F);
+        return surfaceColor(data, localX, localZ, scheme, level, cursor, shadow);
     }
 
     private static int surfaceColor(ChunkMapData data, int localX, int localZ,

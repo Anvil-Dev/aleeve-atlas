@@ -147,7 +147,7 @@ public class AtlasClientConfig {
         public int offsetY = 0;
 
         @Comment("Keep north fixed up instead of rotating with the camera.")
-        public boolean lockNorth = false;
+        public boolean lockNorth = true;
 
         @Comment("Show coordinates below the minimap.")
         public boolean showCoords = true;
