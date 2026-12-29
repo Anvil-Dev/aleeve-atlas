@@ -4,16 +4,24 @@ import dev.dubhe.map.AleeveAtlas;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.renderer.block.BlockModelRenderState;
+import net.minecraft.client.renderer.entity.DisplayRenderer;
 import net.minecraft.client.renderer.entity.state.EntityRenderState;
 import net.minecraft.client.renderer.entity.state.ItemFrameRenderState;
 import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
 import net.minecraft.client.renderer.entity.state.PaintingRenderState;
+import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.core.Direction;
 import net.minecraft.util.LightCoordsUtil;
+import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntitySpawnRequest;
 import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.item.FallingBlockEntity;
+import net.minecraft.world.entity.item.PrimedTnt;
+import net.minecraft.world.entity.vehicle.minecart.AbstractMinecart;
+import net.minecraft.world.level.block.state.BlockState;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
@@ -25,43 +33,84 @@ import org.slf4j.LoggerFactory;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Optional;
 import java.util.UUID;
 
-/// 从类型的默认实例烘焙图标。缓存不依赖世界中实体的遍历顺序、装备或姿势。
+/// 方块外观按完整方块状态缓存，其余实体使用固定姿势的类型预览。缓存不持有世界中的实体。
 @EventBusSubscriber(modid = AleeveAtlas.MOD_ID, value = Dist.CLIENT)
 public final class RadarModelIcons {
     private static final Logger LOGGER = LoggerFactory.getLogger("aleeve_atlas/radar");
     private static final EntitySpawnRequest PREVIEW = new EntitySpawnRequest(EntitySpawnReason.LOAD, true);
-    private static final RadarIconCache<EntityType<?>> CACHE = new RadarIconCache<>(RadarIconAtlas.CAPACITY);
+    private static final RadarIconCache<Object> CACHE = new RadarIconCache<>(RadarIconAtlas.CAPACITY);
     private static @Nullable RadarIconAtlas atlas;
     private static @Nullable Bake pending;
 
     private RadarModelIcons() {
     }
 
-    static boolean draw(GuiGraphicsExtractor graphics, EntityType<?> type, double x, double y, int size) {
-        RadarIconCache.Slot slot = CACHE.get(type);
+    static boolean draw(GuiGraphicsExtractor graphics, Entity entity, double x, double y, int size) {
+        Object key = iconKey(entity);
+        if (key == null) return false;
+        RadarIconCache.Slot slot = CACHE.get(key);
         if (slot != null) {
             if (!slot.ready || atlas == null) return false;
             atlas.draw(graphics, slot.index, x, y, size);
             return true;
         }
-        slot = CACHE.reserve(type);
+        slot = CACHE.reserve(key);
         if (slot == null) return false;
         try {
             Minecraft minecraft = Minecraft.getInstance();
             if (minecraft.level == null) return false;
-            Entity preview = createPreview(type, minecraft.level);
+            if (key instanceof BlockState block) {
+                pending = blockIcon(minecraft, slot, block);
+                return false;
+            }
+            Entity preview = createPreview(entity.getType(), minecraft.level);
             if (preview == null) return false;
+            if (key instanceof MinecartIcon cart && preview instanceof AbstractMinecart minecart) {
+                minecart.setCustomDisplayBlockState(Optional.of(cart.block));
+            }
             var renderer = minecraft.getEntityRenderDispatcher().getRenderer(preview);
             if (renderer == null) return false;
             EntityRenderState state = renderer.createRenderState(preview, 0.0F);
             preparePortrait(state);
-            pending = new Bake(slot, state);
+            pending = new Bake(slot, key, state.boundingBoxWidth, state.boundingBoxHeight, (pose, nodes, camera) ->
+                    minecraft.getEntityRenderDispatcher().submit(state, camera, 0, 0, 0, pose, nodes));
         } catch (RuntimeException exception) {
-            LOGGER.warn("Could not extract radar icon for {}", type, exception);
+            LOGGER.warn("Could not extract radar icon for {}", key, exception);
         }
         return false;
+    }
+
+    /// 直接复用规范化的 BlockState 和 EntityType，避免为每个普通实体逐帧分配缓存键。
+    private static @Nullable Object iconKey(Entity entity) {
+        return switch (entity) {
+            case FallingBlockEntity falling -> blockKey(falling.getBlockState());
+            case PrimedTnt tnt -> blockKey(tnt.getBlockState());
+            case Display.BlockDisplay display -> {
+                var state = display.blockRenderState();
+                yield blockKey(state == null ? null : state.blockState());
+            }
+            case AbstractMinecart cart -> new MinecartIcon(cart.getType(), cart.getDisplayBlockState());
+            default -> entity.getType();
+        };
+    }
+
+    /// 展示实体首次同步前还没有状态，空展示也不应消耗本帧的烘焙名额。
+    static @Nullable BlockState blockKey(@Nullable BlockState block) {
+        return block == null || block.isAir() ? null : block;
+    }
+
+    /// 使用展示用方块模型，避免把首个实体所在位置的光照、随机贴图或 TNT 闪烁烘进图集。
+    private static @Nullable Bake blockIcon(Minecraft minecraft, RadarIconCache.Slot slot, BlockState block) {
+        var model = new BlockModelRenderState();
+        minecraft.getBlockModelResolver().update(model, block, DisplayRenderer.BLOCK_DISPLAY_CONTEXT);
+        if (model.isEmpty()) return null;
+        return new Bake(slot, block, 1.0F, 1.0F, (pose, nodes, camera) -> {
+            pose.translate(-0.5F, 0.0F, -0.5F);
+            model.submit(pose, nodes, LightCoordsUtil.FULL_BRIGHT, OverlayTexture.NO_OVERLAY, 0);
+        });
     }
 
     /// 仅构造客户端样本，不加入世界、不 tick，也不调用会随机分配装备的 finalizeSpawn。
@@ -116,9 +165,9 @@ public final class RadarModelIcons {
         pending = null;
         try {
             if (atlas == null) atlas = new RadarIconAtlas();
-            bake.slot.ready = atlas.bake(bake.state, bake.slot.index);
+            bake.slot.ready = atlas.bake(bake.slot.index, bake.width, bake.height, bake.model);
         } catch (RuntimeException exception) {
-            LOGGER.warn("Could not bake radar icon for {}", bake.state.entityType, exception);
+            LOGGER.warn("Could not bake radar icon for {}", bake.key, exception);
         }
     }
 
@@ -141,6 +190,9 @@ public final class RadarModelIcons {
         }
     }
 
-    private record Bake(RadarIconCache.Slot slot, EntityRenderState state) {
+    record MinecartIcon(EntityType<?> type, BlockState block) {
+    }
+
+    private record Bake(RadarIconCache.Slot slot, Object key, float width, float height, RadarIconAtlas.Model model) {
     }
 }
