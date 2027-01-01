@@ -4,7 +4,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.LinkedHashMap;
 
-/// 两张地图共享的图集槽位。每帧只允许提取一个新类型，失败的槽位也会缓存，避免反复触发异常。
+/// 两张地图共享的图集槽位。每帧只允许提取一个新外观，失败的槽位也会缓存，避免反复触发异常。
 final class RadarIconCache<K> {
     private final LinkedHashMap<K, Slot> slots = new LinkedHashMap<>(32, 0.75F, true);
     private final int capacity;
@@ -28,7 +28,7 @@ final class RadarIconCache<K> {
         reserved = true;
         int index = slots.size();
         if (index == capacity) {
-            // 本帧已提交的图标仍会读取旧 UV，上一帧可见的类型也优先保留，防止满载时轮流淘汰。
+            // 本帧已提交的图标仍会读取旧 UV，上一帧可见的外观也优先保留，防止满载时轮流淘汰。
             if (slots.firstEntry().getValue().lastUsed >= frame - 1) return null;
             index = slots.pollFirstEntry().getValue().index;
         }

@@ -16,7 +16,7 @@ import net.minecraft.client.gui.render.TextureSetup;
 import net.minecraft.client.renderer.Projection;
 import net.minecraft.client.renderer.ProjectionMatrixBuffer;
 import net.minecraft.client.renderer.RenderPassLayouts;
-import net.minecraft.client.renderer.entity.state.EntityRenderState;
+import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.feature.FeatureRenderDispatcher;
 import net.minecraft.client.renderer.state.gui.BlitRenderState;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
@@ -60,9 +60,13 @@ final class RadarIconAtlas implements AutoCloseable {
                 -1, graphics.peekScissorStack()));
     }
 
-    boolean bake(EntityRenderState state, int index) {
-        float extent = Math.max(state.boundingBoxHeight + 0.2F * state.boundingBoxWidth,
-                1.35F * state.boundingBoxWidth);
+    @FunctionalInterface
+    interface Model {
+        void submit(PoseStack pose, SubmitNodeCollector nodes, CameraRenderState camera);
+    }
+
+    boolean bake(int index, float width, float height, Model model) {
+        float extent = Math.max(height + 0.2F * width, 1.35F * width);
         if (!Float.isFinite(extent)) return false;
         int left = index % COLUMNS * TILE;
         int top = index / COLUMNS * TILE;
@@ -72,7 +76,7 @@ final class RadarIconAtlas implements AutoCloseable {
         pose.scale(scale, scale, -scale);
         Quaternionf view = new Quaternionf().rotateX(-0.24F).rotateY(0.58F);
         pose.rotate(new Quaternionf().rotateZ((float) Math.PI).mul(view));
-        pose.translate(0.0F, -state.boundingBoxHeight / 2.0F, 0.0F);
+        pose.translate(0.0F, -height / 2.0F, 0.0F);
         CameraRenderState camera = new CameraRenderState();
         camera.orientation = view.conjugate().rotateY((float) Math.PI);
 
@@ -84,7 +88,7 @@ final class RadarIconAtlas implements AutoCloseable {
         try {
             gameRenderer.lighting().setupFor(Lighting.Entry.ENTITY_IN_UI);
             RadarIconGeometry nodes = new RadarIconGeometry();
-            minecraft.getEntityRenderDispatcher().submit(state, camera, 0, 0, 0, pose, nodes);
+            model.submit(pose, nodes, camera);
             // 模组模型可能在准备顶点时抛异常，隔离其 PreparedFrame，避免污染原版下一次绘制。
             if (features == null) {
                 features = new FeatureRenderDispatcher(gameRenderer.renderBuffers(), minecraft.getModelManager(),

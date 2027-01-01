@@ -23,8 +23,8 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.resources.DefaultPlayerSkin;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.SpawnEggItem;
@@ -210,15 +210,16 @@ public final class RadarRenderer {
                 // 载具、展示框和盔甲架等不依赖刷怪蛋；展开时始终显示其模型。
                 boolean modelIcons = modelMobs || category == RadarCategory.MISC;
                 int iconSize = modelIcons ? MODEL_SIZE : EGG_SIZE;
-                double margin = drawHead ? headMargin
-                        : drawIcon ? Math.sqrt(2.0) * iconSize / 2.0 + 1.0 : (dotSize + 2) / 2.0 + 1.0;
-                if (!projection.contains(screenX, screenY, margin)) {
-                    continue;
-                }
-                // 头像和物品图标没有透明度参数，渐隐阶段改用圆点保持同样的衰减规则。
-                if (drawHead) {
+                double margin = drawHead ? headMargin : Math.sqrt(2.0) * iconSize / 2.0 + 1.0;
+                boolean iconFits = (drawHead || drawIcon) && projection.contains(screenX, screenY, margin);
+                if (drawHead && iconFits) {
                     drawPlayerHead(graphics, entity, screenX, screenY, guiScale, borderPixels);
-                } else if (!drawIcon || !drawEntityIcon(graphics, entity.getType(), screenX, screenY, modelIcons)) {
+                } else if (!iconFits || !drawEntityIcon(graphics, entity, screenX, screenY, modelIcons)) {
+                    // 图标超出边框、尚未就绪或正在渐隐时，按实际圆点大小重新裁剪并排版名称。
+                    margin = (dotSize + 2) / 2.0 + 1.0;
+                    if (!projection.contains(screenX, screenY, margin)) {
+                        continue;
+                    }
                     if (category == RadarCategory.ITEM
                             && !itemDots.add(packScreen(screenX, screenY))) {
                         continue;
@@ -358,20 +359,29 @@ public final class RadarRenderer {
     }
 
     /// 模型等待烘焙、渲染器不兼容或没有对应刷怪蛋时，仍保留该实体的雷达点。
-    private static boolean drawEntityIcon(GuiGraphicsExtractor graphics, EntityType<?> type, double screenX,
+    private static boolean drawEntityIcon(GuiGraphicsExtractor graphics, Entity entity, double screenX,
             double screenZ, boolean modelIcons) {
-        if (modelIcons) {
-            return RadarModelIcons.draw(graphics, type, screenX, screenZ, MODEL_SIZE);
+        ItemStack stack;
+        if (entity instanceof Display.ItemDisplay display) {
+            var state = display.itemRenderState();
+            if (state == null || state.itemStack().isEmpty()) return false;
+            stack = state.itemStack();
+        } else if (modelIcons) {
+            return RadarModelIcons.draw(graphics, entity, screenX, screenZ, MODEL_SIZE);
+        } else {
+            var egg = SpawnEggItem.byId(entity.getType()).orElse(null);
+            if (egg == null) return false;
+            stack = new ItemStack(egg);
         }
-        var egg = SpawnEggItem.byId(type).orElse(null);
-        if (egg == null) {
-            return false;
-        }
+        // 交给原版 GUI 物品渲染器处理组件和模型变化，避免将可变物品栈放入图集缓存。
         graphics.pose().pushMatrix();
-        graphics.pose().translate((float) screenX, (float) screenZ);
-        graphics.pose().scale(EGG_SIZE / 16.0F, EGG_SIZE / 16.0F);
-        graphics.item(new ItemStack(egg), -8, -8);
-        graphics.pose().popMatrix();
+        try {
+            graphics.pose().translate((float) screenX, (float) screenZ);
+            graphics.pose().scale((modelIcons ? MODEL_SIZE : EGG_SIZE) / 16.0F);
+            graphics.fakeItem(stack, -8, -8);
+        } finally {
+            graphics.pose().popMatrix();
+        }
         return true;
     }
 
